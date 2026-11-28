@@ -1,0 +1,73 @@
+rules_version = '2';
+
+// VideoStar Cloud Storage Security Rules (com.videostar.app)
+// Strictly enforces that ONLY the single authorized Owner Admin can upload,
+// overwrite, or delete MP4 videos and thumbnail images.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isOwnerAdmin() {
+      return request.auth != null && (
+        request.auth.token.ownerAdmin == true ||
+        (
+          firestore.exists(/databases/(default)/documents/config/admin) &&
+          firestore.get(/databases/(default)/documents/config/admin).data.ownerUid == request.auth.uid
+        )
+      );
+    }
+
+    function isValidId(id) {
+      return id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
+    }
+
+    // MP4 Video Streams (720p & 1080p)
+    // Path: /videos/{videoId}/{qualityFile} (e.g. 720p.mp4, 1080p.mp4)
+    match /videos/{videoId}/{fileName} {
+      // Allow playback only if the Firestore document is PUBLISHED (or caller is Owner Admin)
+      allow read: if isValidId(videoId) && (
+        isOwnerAdmin() ||
+        (
+          firestore.exists(/databases/(default)/documents/videos/$(videoId)) &&
+          firestore.get(/databases/(default)/documents/videos/$(videoId)).data.status == 'PUBLISHED'
+        )
+      );
+
+      // Strictly Owner Admin only: MP4 format, max 500 MB per rendition
+      allow write: if isValidId(videoId)
+        && isOwnerAdmin()
+        && fileName in ['720p.mp4', '1080p.mp4']
+        && request.resource != null
+        && request.resource.contentType == 'video/mp4'
+        && request.resource.size <= 500 * 1024 * 1024;
+
+      allow delete: if isValidId(videoId) && isOwnerAdmin();
+    }
+
+    // Video Thumbnails
+    // Path: /thumbnails/{videoId}/{fileName}
+    match /thumbnails/{videoId}/{fileName} {
+      allow read: if isValidId(videoId) && (
+        isOwnerAdmin() ||
+        (
+          firestore.exists(/databases/(default)/documents/videos/$(videoId)) &&
+          firestore.get(/databases/(default)/documents/videos/$(videoId)).data.status == 'PUBLISHED'
+        )
+      );
+
+      // Strictly Owner Admin only: JPEG/PNG/WebP image, max 10 MB
+      allow write: if isValidId(videoId)
+        && isOwnerAdmin()
+        && request.resource != null
+        && request.resource.contentType.matches('image/(jpeg|png|webp)')
+        && request.resource.size <= 10 * 1024 * 1024;
+
+      allow delete: if isValidId(videoId) && isOwnerAdmin();
+    }
+
+    // Default deny all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

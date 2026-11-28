@@ -1,0 +1,8 @@
+{
+  "name": "VideoStar",
+  "description": "Native Android Kotlin & Jetpack Compose video streaming application (com.videostar.app) with Media3 ExoPlayer, Firebase Auth/Firestore/Storage, owner-only security rules, and AdMob test ads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

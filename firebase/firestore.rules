@@ -1,0 +1,257 @@
+rules_version = '2';
+
+// VideoStar Cloud Firestore Security Rules (com.videostar.app)
+// Enforces Zero-Trust backend authorization:
+// - Only the single authorized Owner Admin can create, edit, publish, unpublish, or delete videos.
+// - Normal users can ONLY watch PUBLISHED videos, manage their own watch history, like, and comment.
+// - Never trusts client-side UI restrictions alone.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Core Identity & Validation Primitives
+    // -------------------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSelf(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Single authorized Owner Admin verification.
+    // Supported via Firebase Custom Claim (`ownerAdmin: true`) OR a read-only
+    // `/config/admin` document (`ownerUid`) provisioned exclusively via Firebase Console / Admin SDK.
+    function isOwnerAdmin() {
+      return isSignedIn() && (
+        request.auth.token.ownerAdmin == true ||
+        (
+          exists(/databases/$(database)/documents/config/admin) &&
+          get(/databases/$(database)/documents/config/admin).data.ownerUid == request.auth.uid
+        )
+      );
+    }
+
+    function isValidVideoUrl(url) {
+      return url is string && url.size() >= 12 && url.size() <= 2048 && url.matches('^https://.*');
+    }
+
+    function isValidOptionalUrl(url) {
+      return url == '' || isValidVideoUrl(url);
+    }
+
+    function isValidVideo(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'category', 'thumbnailUrl',
+          'videoUrl720p', 'videoUrl1080p', 'durationSec', 'status',
+          'viewCount', 'likeCount', 'commentCount', 'ownerUid',
+          'creatorName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'category', 'tags', 'thumbnailUrl',
+          'videoUrl720p', 'videoUrl1080p', 'durationSec', 'status',
+          'viewCount', 'likeCount', 'commentCount', 'ownerUid',
+          'creatorName', 'createdAt', 'updatedAt', 'publishedAt', 'searchKeywords'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.description is string && data.description.size() <= 5000
+        && data.category is string && data.category in [
+          'Featured', 'Cinema', 'Music', 'Technology', 'Gaming',
+          'Sports', 'Documentary', 'Education', 'Podcasts'
+        ]
+        && isValidVideoUrl(data.thumbnailUrl)
+        && isValidOptionalUrl(data.videoUrl720p)
+        && isValidOptionalUrl(data.videoUrl1080p)
+        && (data.videoUrl720p != '' || data.videoUrl1080p != '')
+        && data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 43200
+        && data.status is string && data.status in ['PUBLISHED', 'DRAFT', 'UNLISTED']
+        && data.viewCount is int && data.viewCount >= 0
+        && data.likeCount is int && data.likeCount >= 0
+        && data.commentCount is int && data.commentCount >= 0
+        && data.ownerUid == request.auth.uid
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!('searchKeywords' in data) || (data.searchKeywords is list && data.searchKeywords.size() <= 30 && (data.searchKeywords.size() == 0 || data.searchKeywords[0] is string)));
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['id', 'videoId', 'authorUid', 'authorName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'videoId', 'authorUid', 'authorName', 'text', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.videoId)
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'avatarUrl', 'preferredQuality', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('preferredQuality' in data) || data.preferredQuality in ['720p', '1080p']);
+    }
+
+    function isValidWatchHistory(data, videoId) {
+      return data.keys().hasAll(['videoId', 'title', 'thumbnailUrl', 'durationSec', 'progressSec', 'watchedAt'])
+        && data.keys().hasOnly(['videoId', 'title', 'thumbnailUrl', 'category', 'creatorName', 'durationSec', 'progressSec', 'watchedAt'])
+        && data.videoId == videoId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.durationSec is int && data.durationSec >= 0
+        && data.progressSec is int && data.progressSec >= 0 && data.progressSec <= data.durationSec + 5;
+    }
+
+    // -------------------------------------------------------------------------
+    // /config/admin — Server-provisioned single owner registry (NEVER client-writable)
+    // -------------------------------------------------------------------------
+    match /config/admin {
+      allow get: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || request.auth.token.ownerAdmin == true);
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /videos/{videoId} — Owner-only publishing; viewers read PUBLISHED only
+    // -------------------------------------------------------------------------
+    match /videos/{videoId} {
+      // Single-document read
+      allow get: if isValidId(videoId) && (
+        resource.data.status == 'PUBLISHED' || isOwnerAdmin()
+      );
+
+      // List queries MUST filter by status == 'PUBLISHED' unless called by Owner Admin
+      allow list: if resource.data.status == 'PUBLISHED' || isOwnerAdmin();
+
+      // Create & Delete strictly restricted to the single authorized Owner Admin
+      allow create: if isValidId(videoId)
+        && isOwnerAdmin()
+        && isValidVideo(request.resource.data)
+        && request.resource.data.id == videoId;
+
+      allow delete: if isValidId(videoId) && isOwnerAdmin();
+
+      // Tiered Update Logic:
+      // Tier 1 (Owner Admin): Full edit/publish/unpublish control with immutable ownerUid & id
+      // Tier 2 (Viewer): Strictly bounded atomic viewCount (+1) OR atomic likeCount (+/-1) synced with likes/{uid}
+      allow update: if isValidId(videoId) && (
+        (
+          isOwnerAdmin()
+          && isValidVideo(request.resource.data)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerUid == resource.data.ownerUid
+        )
+        ||
+        (
+          // Atomic view count increment on published videos
+          resource.data.status == 'PUBLISHED'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewCount'])
+          && request.resource.data.viewCount is int
+          && request.resource.data.viewCount == resource.data.viewCount + 1
+        )
+        ||
+        (
+          // Atomic like increment synced with /likes/{uid} creation in same WriteBatch
+          isSignedIn()
+          && resource.data.status == 'PUBLISHED'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likeCount'])
+          && request.resource.data.likeCount == resource.data.likeCount + 1
+          && !exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
+        )
+        ||
+        (
+          // Atomic like decrement synced with /likes/{uid} deletion in same WriteBatch
+          isSignedIn()
+          && resource.data.status == 'PUBLISHED'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likeCount'])
+          && request.resource.data.likeCount == resource.data.likeCount - 1
+          && request.resource.data.likeCount >= 0
+          && exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
+          && !existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))
+        )
+        ||
+        (
+          // Atomic commentCount increment on published videos
+          isSignedIn()
+          && resource.data.status == 'PUBLISHED'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['commentCount'])
+          && request.resource.data.commentCount == resource.data.commentCount + 1
+        )
+      );
+
+      // Subcollection: /videos/{videoId}/likes/{userId}
+      match /likes/{userId} {
+        allow get: if isValidId(videoId) && isSelf(userId);
+        allow list: if false;
+        allow create: if isValidId(videoId)
+          && isSelf(userId)
+          && get(/databases/$(database)/documents/videos/$(videoId)).data.status == 'PUBLISHED'
+          && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+          && request.resource.data.uid == request.auth.uid;
+        allow delete: if isValidId(videoId) && isSelf(userId);
+        allow update: if false;
+      }
+
+      // Subcollection: /videos/{videoId}/comments/{commentId}
+      match /comments/{commentId} {
+        allow get: if isValidId(videoId) && isValidId(commentId) && (
+          get(/databases/$(database)/documents/videos/$(videoId)).data.status == 'PUBLISHED' || isOwnerAdmin()
+        );
+        allow list: if isValidId(videoId) && (
+          get(/databases/$(database)/documents/videos/$(videoId)).data.status == 'PUBLISHED' || isOwnerAdmin()
+        );
+        allow create: if isValidId(videoId)
+          && isValidId(commentId)
+          && isSignedIn()
+          && get(/databases/$(database)/documents/videos/$(videoId)).data.status == 'PUBLISHED'
+          && isValidComment(request.resource.data)
+          && request.resource.data.id == commentId
+          && request.resource.data.videoId == videoId;
+        allow delete: if isValidId(videoId)
+          && isValidId(commentId)
+          && (isOwnerAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid));
+        allow update: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId} — Strict PII Isolation (user reads/writes own profile only)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isSelf(userId) || isOwnerAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId) && isSelf(userId) && isValidUserProfile(request.resource.data, userId);
+      allow update: if isValidId(userId)
+        && isSelf(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid;
+      allow delete: if isValidId(userId) && isSelf(userId);
+
+      // Subcollection: /users/{userId}/watchHistory/{videoId}
+      match /watchHistory/{videoId} {
+        allow get: if isValidId(userId) && isValidId(videoId) && isSelf(userId);
+        allow list: if isValidId(userId) && isSelf(userId);
+        allow create, update: if isValidId(userId)
+          && isValidId(videoId)
+          && isSelf(userId)
+          && isValidWatchHistory(request.resource.data, videoId);
+        allow delete: if isValidId(userId) && isValidId(videoId) && isSelf(userId);
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">VideoStar</string>
+    <string name="firebase_not_configured">Firebase is not connected yet. Add app/google-services.json or enable the local Firebase Emulator.</string>
+    <string name="admob_test_notice">Test Ad · Google AdMob Development Mode</string>
+</resources>

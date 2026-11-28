@@ -1,0 +1,103 @@
+{
+  "entities": {
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Server-provisioned document identifying the single authorized VideoStar Owner Admin.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "format": "email", "maxLength": 254 }
+      },
+      "required": ["ownerUid", "ownerEmail"]
+    },
+    "Video": {
+      "title": "Video",
+      "description": "Published or draft video entry with 720p/1080p MP4 Cloud Storage URLs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "category": {
+          "type": "string",
+          "enum": ["Featured", "Cinema", "Music", "Technology", "Gaming", "Sports", "Documentary", "Education", "Podcasts"]
+        },
+        "thumbnailUrl": { "type": "string", "maxLength": 2048 },
+        "videoUrl720p": { "type": "string", "maxLength": 2048 },
+        "videoUrl1080p": { "type": "string", "maxLength": 2048 },
+        "durationSec": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PUBLISHED", "DRAFT", "UNLISTED"] },
+        "viewCount": { "type": "integer" },
+        "likeCount": { "type": "integer" },
+        "commentCount": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 80 }
+      },
+      "required": [
+        "id", "title", "description", "category", "thumbnailUrl",
+        "videoUrl720p", "videoUrl1080p", "durationSec", "status",
+        "viewCount", "likeCount", "commentCount", "ownerUid", "creatorName"
+      ]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Viewer comment attached to a published video.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "videoId": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      },
+      "required": ["id", "videoId", "authorUid", "authorName", "text"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account document isolated to its own UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "preferredQuality": { "type": "string", "enum": ["720p", "1080p"] }
+      },
+      "required": ["uid", "displayName", "email"]
+    },
+    "WatchHistoryItem": {
+      "title": "WatchHistoryItem",
+      "description": "Per-user playback resume progress for watched videos.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "thumbnailUrl": { "type": "string", "maxLength": 2048 },
+        "durationSec": { "type": "integer" },
+        "progressSec": { "type": "integer" }
+      },
+      "required": ["videoId", "title", "thumbnailUrl", "durationSec", "progressSec"]
+    }
+  },
+  "firestore": {
+    "/config/admin": {
+      "schema": { "$ref": "#/entities/AdminConfig" },
+      "description": "Single authorized owner registry."
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/Video" },
+      "description": "VideoStar video catalog; viewers read PUBLISHED only, owner writes."
+    },
+    "/videos/{videoId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Viewer comments on published videos."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private viewer profile."
+    },
+    "/users/{userId}/watchHistory/{videoId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryItem" },
+      "description": "Private per-user watch history and resume timestamps."
+    }
+  }
+}
